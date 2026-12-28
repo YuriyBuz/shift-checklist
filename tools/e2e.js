@@ -160,7 +160,7 @@ const t = (n, c) => { console.log((c ? '  ✅ ' : '  ❌ ') + n); if (!c) fails+
   t('усі пункти з item_id master.*', p.items.every(i => /^master\.(s|e)\d+-\d+$/.test(i.item_id)));
   t('ід збігаються з довідником',
     p.items.map(i => i.item_id).includes('master.s1-1') &&
-    p.items.map(i => i.item_id).includes('master.s4-1'));
+    p.items.map(i => i.item_id).includes('master.s3-4') && !p.items.some(i => i.item_id === 'master.s4-1'));
   t('тексту пунктів більше не шлемо', p.items.every(i => i.text === undefined));
   t('одержувачів клієнт більше не диктує', p.recipients === undefined);
   t('report_id за київською датою',
