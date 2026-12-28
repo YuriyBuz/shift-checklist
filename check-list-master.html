@@ -109,6 +109,14 @@
             display: none;
         }
         .photo-thumbnail.show { display: block; }
+        .photo-thumb-wrap { position: relative; display: inline-block; }
+        .photo-remove {
+            position: absolute; top: -6px; right: -6px; width: 18px; height: 18px;
+            border-radius: 50%; border: none; padding: 0; background: #ef4444; color: #fff;
+            font-size: 13px; line-height: 18px; text-align: center; cursor: pointer;
+        }
+        .group-photo-count { font-size: 0.8rem; font-weight: 600; color: #64748b; margin-left: 0.5rem; }
+        .group-photo-count.full { color: #dc2626; }
         
         /* Comment Button Active Style */
         .comment-btn.has-comment {
@@ -484,7 +492,7 @@
            і саме воно потрапляє у звіт. Підмінити автора неможливо —
            сервер бере ім'я з підтвердженої сесії, а не з запиту.          */
 
-        const APP_VERSION    = 'master-client-2026-11-02';
+        const APP_VERSION    = 'master-client-2026-12-28';
         const CONFIG_VERSION = 'client-2026-08-25';
         const SESSION_KEY    = 'masterSessionV1';
         const DEVICE_KEY     = 'masterDeviceIdV1';
@@ -832,7 +840,36 @@
             const completionModal = document.getElementById('completionModal');
             
             let currentSection = 'start';
-            let currentPhotos = {}; 
+            let currentPhotos = {};           // id пункту → масив фото (dataURL)
+            const MAX_PHOTOS_PER_GROUP = 10;  // у кожному розділі — не більше 10 фото на всі його пункти
+
+            /* Фото зберігаються в IndexedDB одразу після зйомки: якщо планшет вивантажить
+               вкладку, поки відкрита камера, фото не загубляться. localStorage для них замалий. */
+            const PhotoStore = (() => {
+                let dbp = null;
+                const db = () => dbp || (dbp = new Promise((res, rej) => {
+                    const r = indexedDB.open('masterPhotosV1', 1);
+                    r.onupgradeneeded = () => r.result.createObjectStore('photos');
+                    r.onsuccess = () => res(r.result);
+                    r.onerror = () => rej(r.error);
+                }));
+                const run = (mode, fn) => db().then(d => new Promise((res, rej) => {
+                    const t = d.transaction('photos', mode);
+                    const out = fn(t.objectStore('photos'));
+                    t.oncomplete = () => res(out);
+                    t.onerror = t.onabort = () => rej(t.error);
+                }));
+                return {
+                    put: (id, list) => run('readwrite', st => { if (list && list.length) st.put(list.slice(), id); else st.delete(id); })
+                        .catch(e => console.warn('фото не збережено в IndexedDB', e)),
+                    all: () => run('readonly', st => {
+                        const out = {};
+                        st.openCursor().onsuccess = (e) => { const c = e.target.result; if (c) { out[c.key] = c.value; c.continue(); } };
+                        return out;
+                    }).catch(() => ({}))
+                };
+            })();
+            const photosOf = (id) => currentPhotos[id] || [];
             let appState = {};
             const STORAGE_KEY = 'shiftMasterChecklistState_v1';
             const OFFLINE_KEY = 'offlineMasterReportsQueue';
@@ -890,7 +927,8 @@
                             value: el.dataset.value || '',
                             values: [],
                             comment: el.querySelector('.comment-text').textContent.trim(),
-                            photoData: currentPhotos[el.id] || null,
+                            photos: photosOf(el.id),
+                            photoData: photosOf(el.id)[0] || null,   // старе поле — для сервера, що ще не знає photos
                             answered_at: el.dataset.at ? new Date(Number(el.dataset.at)).toISOString() : ''
                         };
                     })
@@ -1009,7 +1047,8 @@
                     if (activeItems.length === 0) return;
 
                     const groupDiv = document.createElement('div');
-                    groupDiv.innerHTML = `<h3 class="font-bold text-lg mb-2 text-emerald-700 dark:text-emerald-400">${group.title}</h3>`;
+                    groupDiv.className = 'photo-group';
+                    groupDiv.innerHTML = `<h3 class="font-bold text-lg mb-2 text-emerald-700 dark:text-emerald-400">${group.title}<span class="group-photo-count"></span></h3>`;
                     
                     const list = document.createElement('ul');
                     list.className = 'space-y-3';
@@ -1022,7 +1061,7 @@
                         li.dataset.type = item.type;
 
                         const photoHtml = `
-                            <label class="cursor-pointer flex-shrink-0 ml-2">
+                            <label class="cursor-pointer flex-shrink-0 ml-2" onclick="if (!window.canAddMasterPhoto || !window.canAddMasterPhoto(this.closest('.checklist-item'))) event.preventDefault()">
                                 <input type="file" accept="image/*" capture="environment" class="hidden photo-input">
                                 <div class="photo-btn p-2 ${item.photoLabel ? 'px-3' : 'w-10'} rounded-lg border border-gray-300 dark:border-slate-600 hover:bg-gray-200 dark:hover:bg-slate-600 transition-colors h-10 flex items-center justify-center" title="${item.photoLabel || 'Додати фото'}">
                                     <svg class="h-6 w-6 text-muted ${item.photoLabel ? 'mr-1 sm:mr-2' : ''}" fill="none" viewBox="0 0 24 24" stroke="currentColor">
@@ -1066,7 +1105,7 @@
                                 ${controlsHtml}
                                 <div class="flex items-center gap-2 mt-1">
                                     <div class="print-value text-emerald-600"></div>
-                                    <img src="" class="photo-thumbnail hidden">
+                                    <div class="photo-thumbs flex items-center gap-2"></div>
                                 </div>
                                 <div class="comment-text mt-1 hidden w-full text-sm text-gray-500 italic"></div>
                             </div>
@@ -1102,56 +1141,82 @@
                 document.getElementById('mainSubmitBtn').addEventListener('click', () => showCompletionModal(currentSection));
             };
 
+            /* ── Фото: кілька на пункт, до 10 на розділ ── */
+            const groupOf = (item) => item.closest('.photo-group');
+            const groupPhotoCount = (group) => group
+                ? Array.from(group.querySelectorAll('.checklist-item')).reduce((n, el) => n + photosOf(el.id).length, 0) : 0;
+            const paintGroupCount = (group) => {
+                if (!group) return;
+                const n = groupPhotoCount(group), badge = group.querySelector('.group-photo-count');
+                if (!badge) return;
+                badge.textContent = n ? `📷 ${n}/${MAX_PHOTOS_PER_GROUP}` : '';
+                badge.classList.toggle('full', n >= MAX_PHOTOS_PER_GROUP);
+            };
+            const canAddMasterPhoto = (item) => {
+                if (!item) return false;
+                if (!employeeSelect.value) { customAlert("Спочатку увійдіть за PIN!"); return false; }
+                if (groupPhotoCount(groupOf(item)) >= MAX_PHOTOS_PER_GROUP) {
+                    customAlert(`У розділі вже ${MAX_PHOTOS_PER_GROUP} фото — це максимум. Приберіть зайве хрестиком і додайте нове.`);
+                    return false;
+                }
+                return true;
+            };
+            window.canAddMasterPhoto = canAddMasterPhoto;
+
+            /** Мініатюри пункту з хрестиком: друге фото стає поруч, а не замість першого. */
+            const renderThumbs = (item) => {
+                const box = item.querySelector('.photo-thumbs');
+                if (!box) return;
+                const list = photosOf(item.id);
+                box.innerHTML = list.map((src, i) =>
+                    `<span class="photo-thumb-wrap"><img src="${src}" class="photo-thumbnail show">` +
+                    `<button type="button" class="photo-remove" data-idx="${i}" title="Прибрати фото">×</button></span>`).join('');
+                box.querySelectorAll('.photo-remove').forEach(btn => btn.addEventListener('click', () => {
+                    list.splice(Number(btn.dataset.idx), 1);
+                    if (list.length) currentPhotos[item.id] = list; else delete currentPhotos[item.id];
+                    PhotoStore.put(item.id, list);
+                    renderThumbs(item);
+                }));
+                const pBtn = item.querySelector('.photo-btn');
+                if (pBtn) pBtn.classList.toggle('has-photo', list.length > 0);
+                paintGroupCount(groupOf(item));
+            };
+
             const handlePhotoUpload = (input, item, uniqueId) => {
-                if (!employeeSelect.value) { 
-                    customAlert("Спочатку оберіть своє ім'я зі списку зверху!"); 
-                    input.value = ''; 
-                    return; 
-                }
-                
-                if (input.files && input.files[0]) {
-                    const file = input.files[0];
-                    const reader = new FileReader();
-                    setPhotoBusy(1);
-                    reader.onerror = function () {
+                if (!input.files || !input.files[0]) return;
+                if (!canAddMasterPhoto(item)) { input.value = ''; return; }
+                const file = input.files[0];
+                input.value = '';                       // щоб той самий файл можна було зняти ще раз
+                const reader = new FileReader();
+                setPhotoBusy(1);
+                reader.onerror = function () {
+                    setPhotoBusy(-1);
+                    customAlert('Не вдалося прочитати фото. Спробуйте зняти ще раз.');
+                };
+                reader.onload = function (e) {
+                    const img = new Image();
+                    img.onload = function () {
+                        const canvas = document.getElementById('compressionCanvas');
+                        const ctx = canvas.getContext('2d');
+                        const MAX_WIDTH = 800;
+                        let width = img.width, height = img.height;
+                        if (width > MAX_WIDTH) { height *= MAX_WIDTH / width; width = MAX_WIDTH; }
+                        canvas.width = width;
+                        canvas.height = height;
+                        ctx.drawImage(img, 0, 0, width, height);
+                        (currentPhotos[uniqueId] = currentPhotos[uniqueId] || []).push(canvas.toDataURL('image/jpeg', 0.7));
+                        PhotoStore.put(uniqueId, currentPhotos[uniqueId]);
+                        renderThumbs(item);
+                        item.classList.remove('error-highlight');
                         setPhotoBusy(-1);
-                        customAlert('Не вдалося прочитати фото. Спробуйте зняти ще раз.');
                     };
-                    reader.onload = function(e) {
-                        const img = new Image();
-                        img.onload = function() {
-                            const canvas = document.getElementById('compressionCanvas');
-                            const ctx = canvas.getContext('2d');
-                            const MAX_WIDTH = 800;
-                            let width = img.width;
-                            let height = img.height;
-                            
-                            if (width > MAX_WIDTH) {
-                                height *= MAX_WIDTH / width;
-                                width = MAX_WIDTH;
-                            }
-                            canvas.width = width;
-                            canvas.height = height;
-                            ctx.drawImage(img, 0, 0, width, height);
-                            const dataUrl = canvas.toDataURL('image/jpeg', 0.7);
-                            currentPhotos[uniqueId] = dataUrl;
-                            
-                            const thumb = item.querySelector('.photo-thumbnail');
-                            thumb.src = dataUrl;
-                            thumb.classList.remove('hidden');
-                            thumb.classList.add('show');
-                            item.querySelector('.photo-btn').classList.add('has-photo');
-                            item.classList.remove('error-highlight');
-                            setPhotoBusy(-1);
-                        };
-                        img.onerror = function () {
-                            setPhotoBusy(-1);
-                            customAlert('Файл не схожий на зображення.');
-                        };
-                        img.src = e.target.result;
+                    img.onerror = function () {
+                        setPhotoBusy(-1);
+                        customAlert('Файл не схожий на зображення.');
                     };
-                    reader.readAsDataURL(file);
-                }
+                    img.src = e.target.result;
+                };
+                reader.readAsDataURL(file);
             };
 
             const attachItemListeners = () => {
@@ -1283,6 +1348,7 @@
                         }
                     }
                 });
+                document.querySelectorAll('.checklist-item').forEach(el => { if (photosOf(el.id).length) renderThumbs(el); });
                 updateProgress();
             };
 
@@ -1308,15 +1374,12 @@
                     item.querySelector('.print-value').textContent = '';
                     item.querySelector('.comment-btn').classList.remove('has-comment');
                     
-                    const thumb = item.querySelector('.photo-thumbnail');
-                    if(thumb) { thumb.src = ''; thumb.classList.add('hidden'); }
-                    const pBtn = item.querySelector('.photo-btn');
-                    if(pBtn) pBtn.classList.remove('has-photo');
-                    
                     const pInput = item.querySelector('.photo-input');
                     if(pInput) pInput.value = '';
                     
                     delete currentPhotos[item.id];
+                    PhotoStore.put(item.id, []);
+                    renderThumbs(item);
                     
                     if(item.dataset.type === 'binary') {
                         item.querySelectorAll('.option-btn').forEach(b => b.classList.remove('selected-good', 'selected-bad', 'selected-neutral'));
@@ -1492,7 +1555,8 @@
                     });
 
                     const isFilled = item.classList.contains('completed');
-                    const hasPhoto = !!currentPhotos[uniqueId];
+                    const photoCount = photosOf(uniqueId).length;
+                    const hasPhoto = photoCount > 0;
                     
                     let isItemValid = isFilled;
                     if (isPhotoRequired && !hasPhoto) isItemValid = false;
@@ -1509,7 +1573,7 @@
                     if (!isFilled) valDisplay = '<span class="text-red-500 font-bold">Не заповнено</span>';
                     else if (isPhotoRequired && !hasPhoto) valDisplay = `<span class="text-red-500 font-bold">${valDisplay} (Бракує фото)</span>`;
                     
-                    const photoIcon = hasPhoto ? '📷' : '';
+                    const photoIcon = hasPhoto ? (photoCount > 1 ? `📷×${photoCount}` : '📷') : '';
                     tableHtml += `<tr><td class="${!isItemValid ? 'text-red-600 font-medium' : ''}">${text}</td><td>${valDisplay} ${photoIcon}</td></tr>`;
                 });
                 tableHtml += '</tbody></table>';
@@ -1696,6 +1760,7 @@
             });
 
             loadState();
+            Object.assign(currentPhotos, await PhotoStore.all());   // фото, зняті до перезавантаження
             updateNetworkStatus();
 
             await bootAuth();      // тут застосунок чекає, доки не увійдуть за PIN

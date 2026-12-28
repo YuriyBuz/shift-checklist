@@ -112,10 +112,14 @@ const srv = http.createServer((req, res) => {
       const u = bySession(p.token, p.deviceId);
       if (!u) return json({ ok: false, error: 'AUTH', message: 'Сесію завершено. Увійдіть за PIN.' });
       if (!u.can.master) return json({ ok: false, error: 'FORBIDDEN' });
-      const months = ['Жовтень 2026', 'Листопад 2026'];
+      // другий місяць — поточний за Києвом, щоб сторінка, яка відкривається на сьогоднішньому місяці, мала дані
+      const months = ['Жовтень 2026', (() => { const M = ['Січень','Лютий','Березень','Квітень','Травень','Червень','Липень','Серпень','Вересень','Жовтень','Листопад','Грудень'];
+    const [y, m] = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Europe/Kyiv' }).format(new Date()).split('-').map(Number);
+    const l = M[m - 1] + ' ' + y; return l === 'Жовтень 2026' ? 'Листопад 2026' : l; })()];
       const month = months.indexOf(p.monthYear) > -1 ? p.monthYear : null;
       if (!month) return json({ ok: false, error: 'NO_MONTH', message: 'Графіка за «' + p.monthYear + '» немає', months, month: p.monthYear });
-      const days = month === 'Жовтень 2026' ? 31 : 30;
+      const [mn, yr] = month.split(' ');
+      const days = new Date(Number(yr), ['Січень','Лютий','Березень','Квітень','Травень','Червень','Липень','Серпень','Вересень','Жовтень','Листопад','Грудень'].indexOf(mn) + 1, 0).getDate();
       return json({ ok: true, month, days, months, rows: [
         { name: 'Рашидов Талех Ядулла огли', position: 'Оператор котельні', group: 0, schedule: [{ day: 1, dVal: '1', nVal: '2' }] },
         { name: 'Гора Андрій Олександрович', position: 'механік зміни', group: 1, schedule: [{ day: 1, dVal: '1', nVal: '' }, { day: 2, dVal: '1', nVal: '' }] },
